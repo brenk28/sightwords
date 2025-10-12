@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useSightWord } from "@/context/SightWordContext";
 import { useSpeech } from "@/hooks/useSpeech";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -91,6 +91,9 @@ export function SettingsModal() {
               <X className="h-4 w-4" />
             </Button>
           </DialogTitle>
+          <DialogDescription>
+            Configure your sight words and display preferences
+          </DialogDescription>
         </DialogHeader>
         
         <div className="space-y-6 py-4">
@@ -195,12 +198,12 @@ export function SettingsModal() {
                         <Label htmlFor="speechVoice" className="text-sm text-gray-700">
                           Voice
                         </Label>
-                        <Select value={localSpeechVoice || ""} onValueChange={(value) => setLocalSpeechVoice(value || undefined)}>
+                        <Select value={localSpeechVoice || "default"} onValueChange={(value) => setLocalSpeechVoice(value === "default" ? undefined : value)}>
                           <SelectTrigger>
                             <SelectValue placeholder="Select a voice (default will be used if none selected)" />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="">Default System Voice</SelectItem>
+                            <SelectItem value="default">Default System Voice</SelectItem>
                             {voices.map((voice) => (
                               <SelectItem key={voice.name} value={voice.name}>
                                 {voice.name} ({voice.lang})
