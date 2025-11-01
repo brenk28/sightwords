@@ -56,13 +56,10 @@ export function SightWordDisplay() {
       const currentWord = words[currentIndex];
       if (currentWord) {
         console.log("Speaking word:", currentWord);
+        // Use non-blocking approach - don't await, just catch errors
         speak(currentWord).catch((error) => {
-          console.error("Failed to speak word:", currentWord, error);
-          console.error("Speech synthesis state:", {
-            speaking: speechSynthesis.speaking,
-            pending: speechSynthesis.pending,
-            paused: speechSynthesis.paused
-          });
+          // Silently handle errors to prevent blocking UI
+          console.warn("Speech synthesis error (non-critical):", error);
         });
       }
     }

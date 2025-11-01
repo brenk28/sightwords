@@ -22,9 +22,44 @@ const DEFAULT_SETTINGS: SpeechSettings = {
   enabled: true,
   rate: 0.8, // Slightly slower for learning
   pitch: 1.0,
-  volume: 0.8, // Slightly lower than max - some browsers have issues with 1.0
+  volume: 0.8, // Slightly lower than max
   voice: undefined, // Will use default system voice
 };
+
+// Import Capacitor TTS at module level for better performance
+let TextToSpeech: any = null;
+let isCapacitorNative = false;
+
+// Check if running on Capacitor native platform
+const checkCapacitorPlatform = () => {
+  const capacitor = (globalThis as any).Capacitor;
+  return typeof capacitor !== 'undefined' &&
+         typeof capacitor.getPlatform === 'function' &&
+         capacitor.getPlatform() !== 'web';
+};
+
+// Initialize native TTS plugin if available
+const initializeNativeTTS = async () => {
+  try {
+    isCapacitorNative = checkCapacitorPlatform();
+
+    if (isCapacitorNative) {
+      const ttsModule = await import('@capacitor-community/text-to-speech');
+      TextToSpeech = ttsModule.TextToSpeech;
+      console.log('Native TTS plugin loaded successfully');
+      return true;
+    }
+  } catch (err) {
+    console.warn('Native TTS plugin not available:', err);
+    isCapacitorNative = false;
+  }
+  return false;
+};
+
+// Initialize TTS on module load
+if (typeof window !== 'undefined') {
+  initializeNativeTTS();
+}
 
 export const useSpeech = (initialSettings?: Partial<SpeechSettings>): UseSpeechReturn => {
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -36,43 +71,55 @@ export const useSpeech = (initialSettings?: Partial<SpeechSettings>): UseSpeechR
   });
 
   const currentUtterance = useRef<SpeechSynthesisUtterance | null>(null);
+  const isMountedRef = useRef(true);
 
-  // Check for browser support and load voices
+  // Check for support and load voices
   useEffect(() => {
-    const checkSupport = () => {
-      const supported = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
-      setIsSupported(supported);
+    isMountedRef.current = true;
 
-      if (supported) {
-        // Load voices with Firefox-specific handling
+    const checkSupport = async () => {
+      // Re-check Capacitor platform in case it wasn't ready during module load
+      if (!isCapacitorNative && checkCapacitorPlatform()) {
+        await initializeNativeTTS();
+      }
+
+      // Check if either native TTS or Web Speech API is available
+      const webSupported = typeof window !== 'undefined' &&
+                          'speechSynthesis' in window &&
+                          'SpeechSynthesisUtterance' in window;
+
+      setIsSupported(isCapacitorNative || webSupported);
+
+      // Only load web voices if not on native platform
+      if (!isCapacitorNative && webSupported) {
         const loadVoices = () => {
           const availableVoices = speechSynthesis.getVoices();
-          console.log("Loading voices:", availableVoices.length, availableVoices.map(v => `${v.name} (${v.lang})`));
-          setVoices(availableVoices);
+          console.log('Web voices loaded:', availableVoices.length);
+          if (isMountedRef.current) {
+            setVoices(availableVoices);
+          }
         };
 
-        // Browser detection for specific handling
-        const isFirefox = /firefox/i.test(navigator.userAgent);
-        const isChromium = /chromium/i.test(navigator.userAgent);
-        
         // Load voices immediately
         loadVoices();
-        
+
+        // Firefox/Chromium detection and handling
+        const isFirefox = /firefox/i.test(navigator.userAgent);
+        const isChromium = /chromium/i.test(navigator.userAgent);
+
         if (isFirefox || isChromium) {
-          // Firefox/Chromium: onvoiceschanged is unreliable, use timeout approach
-          console.log(`${isFirefox ? 'Firefox' : 'Chromium'} detected: using timeout-based voice loading`);
-          const timeouts = [50, 100, 250, 500, 1000, 2000];
-          timeouts.forEach(delay => {
+          // Use timeout approach for these browsers
+          [50, 100, 250, 500, 1000].forEach(delay => {
             setTimeout(loadVoices, delay);
           });
         } else {
-          // Other browsers: use standard event
+          // Standard event for other browsers
           if (speechSynthesis.onvoiceschanged !== undefined) {
             speechSynthesis.onvoiceschanged = loadVoices;
           }
         }
 
-        // One-time warm-up to initialize the speech engine (fixes Chrome/Safari issues)
+        // Warm-up the speech engine
         setTimeout(() => {
           try {
             speechSynthesis.cancel();
@@ -80,130 +127,197 @@ export const useSpeech = (initialSettings?: Partial<SpeechSettings>): UseSpeechR
             warmupUtterance.volume = 0;
             speechSynthesis.speak(warmupUtterance);
             speechSynthesis.cancel();
-            console.log("Speech engine warm-up completed");
+            console.log('Web speech engine warm-up completed');
           } catch (error) {
-            console.warn("Speech engine warm-up failed:", error);
+            console.warn('Speech engine warm-up failed:', error);
           }
         }, 100);
-
-        // Browser voice availability check after loading attempts
-        if (isFirefox || isChromium) {
-          setTimeout(() => {
-            const voices = speechSynthesis.getVoices();
-            if (voices.length === 0) {
-              if (isChromium) {
-                console.warn("Chromium: No voices available. On Raspberry Pi, launch Chromium with: chromium-browser --enable-speech-dispatcher");
-                console.warn("Also install: sudo apt-get install espeak espeak-ng speech-dispatcher");
-              } else {
-                console.warn("Firefox: No voices available. This may be due to missing system dependencies (speech-dispatcher, espeak-ng).");
-                console.warn("Try using Chrome or Safari for better speech synthesis compatibility.");
-              }
-            }
-          }, 3000); // Check after all loading attempts
-        }
       }
     };
 
     checkSupport();
+
+    return () => {
+      isMountedRef.current = false;
+    };
   }, []);
 
   const speak = useCallback(async (text: string): Promise<void> => {
     if (!isSupported || !settings.enabled || !text.trim()) {
-      return Promise.resolve();
+      return;
     }
 
-    // Cancel any pending or speaking utterances
-    if (speechSynthesis.speaking || speechSynthesis.pending) {
-      speechSynthesis.cancel();
-    }
-
-    // Wait for voices to load if they haven't already
-    let availableVoices = speechSynthesis.getVoices();
-    if (availableVoices.length === 0) {
-      console.log("Waiting for voices to load...");
-      for (let i = 0; i < 20; i++) { // Wait up to 1 second
-        await new Promise(resolve => setTimeout(resolve, 50));
-        availableVoices = speechSynthesis.getVoices();
-        if (availableVoices.length > 0) break;
-      }
-      setVoices(availableVoices);
-    }
-
-    return new Promise((resolve, reject) => {
+    // Native TTS implementation (Capacitor)
+    if (isCapacitorNative && TextToSpeech) {
       try {
-        const utterance = new SpeechSynthesisUtterance(text);
-        currentUtterance.current = utterance;
+        setIsSpeaking(true);
 
-        // Apply settings
-        utterance.rate = settings.rate;
-        utterance.pitch = settings.pitch;
-        utterance.volume = settings.volume;
+        // Stop any currently playing speech
+        await TextToSpeech.stop().catch(() => {});
 
-        // Set voice and language with Firefox fallbacks
-        let selectedVoice = null;
-        if (settings.voice && availableVoices.length > 0) {
-          selectedVoice = availableVoices.find(voice => voice.name === settings.voice);
-        }
-        
-        // Firefox fallback: if no specific voice selected, try to find an English voice
-        if (!selectedVoice && availableVoices.length > 0) {
-          selectedVoice = availableVoices.find(voice => 
-            voice.lang.toLowerCase().startsWith('en')
-          ) || availableVoices[0]; // Use first available as ultimate fallback
-        }
-        
-        if (selectedVoice) {
-          utterance.voice = selectedVoice;
-          utterance.lang = selectedVoice.lang;
-          console.log("Using voice:", selectedVoice.name, "language:", selectedVoice.lang);
-        } else {
-          // No voices available - let browser use default
-          utterance.lang = navigator.language || 'en-US';
-          console.log("Using default browser voice, language:", utterance.lang);
+        // Prepare speak options with correct parameter types
+        const speakOptions: any = {
+          text: text.trim(),
+          lang: 'en-US', // Use proper language code
+          rate: settings.rate,
+          pitch: settings.pitch,
+          volume: settings.volume,
+          queueStrategy: 0, // Flush strategy (stop current and play new)
+        };
+
+        // Note: Voice selection on native platforms would require:
+        // 1. Getting supported voices with getSupportedVoices()
+        // 2. Finding the voice index
+        // 3. Passing the numeric index
+        // For now, we'll use the default voice which works reliably
+
+        console.log('Speaking with native TTS:', text, speakOptions);
+
+        await TextToSpeech.speak(speakOptions);
+
+        if (isMountedRef.current) {
+          setIsSpeaking(false);
         }
 
-        // Event handlers
-        utterance.onstart = () => {
+        return;
+      } catch (err) {
+        console.error('Native TTS error:', err);
+        if (isMountedRef.current) {
+          setIsSpeaking(false);
+        }
+        // Don't fall back to web speech on error - just fail gracefully
+        throw err;
+      }
+    }
+
+    // Web Speech API implementation (fallback)
+    try {
+      // Cancel any pending or speaking utterances
+      if (speechSynthesis.speaking || speechSynthesis.pending) {
+        speechSynthesis.cancel();
+      }
+
+      // Wait for voices if needed
+      let availableVoices = speechSynthesis.getVoices();
+      if (availableVoices.length === 0) {
+        console.log('Waiting for voices to load...');
+        for (let i = 0; i < 20; i++) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          availableVoices = speechSynthesis.getVoices();
+          if (availableVoices.length > 0) break;
+        }
+        if (isMountedRef.current) {
+          setVoices(availableVoices);
+        }
+      }
+
+      const utterance = new SpeechSynthesisUtterance(text);
+      currentUtterance.current = utterance;
+
+      // Apply settings
+      utterance.rate = settings.rate;
+      utterance.pitch = settings.pitch;
+      utterance.volume = settings.volume;
+
+      // Set voice
+      let selectedVoice = null as SpeechSynthesisVoice | null;
+      if (settings.voice && availableVoices.length > 0) {
+        selectedVoice = availableVoices.find(voice => voice.name === settings.voice) || null;
+      }
+
+      // Fallback to English voice if none selected
+      if (!selectedVoice && availableVoices.length > 0) {
+        selectedVoice = availableVoices.find(voice =>
+          voice.lang.toLowerCase().startsWith('en')
+        ) || availableVoices[0];
+      }
+
+      if (selectedVoice) {
+        utterance.voice = selectedVoice;
+        utterance.lang = selectedVoice.lang;
+        console.log('Using voice:', selectedVoice.name, 'lang:', selectedVoice.lang);
+      } else {
+        utterance.lang = navigator.language || 'en-US';
+        console.log('Using default browser voice, lang:', utterance.lang);
+      }
+
+      // Event handlers
+      utterance.onstart = () => {
+        if (isMountedRef.current) {
           setIsSpeaking(true);
-          console.log("Speech started for:", text);
-        };
+        }
+        console.log('Web speech started:', text);
+      };
 
-        utterance.onend = () => {
+      utterance.onend = () => {
+        if (isMountedRef.current) {
           setIsSpeaking(false);
           currentUtterance.current = null;
-          console.log("Speech ended for:", text);
-          resolve();
-        };
+        }
+        console.log('Web speech ended:', text);
+      };
 
-        utterance.onerror = (event) => {
+      utterance.onerror = (event) => {
+        if (isMountedRef.current) {
           setIsSpeaking(false);
           currentUtterance.current = null;
-          console.error('Speech synthesis error:', event);
-          reject(new Error(`Speech synthesis failed: ${event.error}`));
-        };
+        }
+        console.error('Web speech error:', event);
+      };
 
-        // Speak the text
-        console.log("Speaking with voice:", selectedVoice?.name || "default", "lang:", utterance.lang);
-        speechSynthesis.speak(utterance);
-      } catch (error) {
+      // Speak the text
+      console.log('Speaking with web speech:', text);
+      speechSynthesis.speak(utterance);
+    } catch (error) {
+      if (isMountedRef.current) {
         setIsSpeaking(false);
         currentUtterance.current = null;
-        reject(error);
       }
-    });
+      console.error('Web speech API error:', error);
+      throw error;
+    }
   }, [isSupported, settings]);
 
-  const stop = useCallback(() => {
-    if (isSupported && (speechSynthesis.speaking || speechSynthesis.pending)) {
+  const stop = useCallback(async () => {
+    if (!isSupported) return;
+
+    if (isCapacitorNative && TextToSpeech) {
+      try {
+        await TextToSpeech.stop();
+        if (isMountedRef.current) {
+          setIsSpeaking(false);
+        }
+      } catch (err) {
+        console.warn('Failed to stop native TTS:', err);
+      }
+      return;
+    }
+
+    // Web Speech API stop
+    if (speechSynthesis.speaking || speechSynthesis.pending) {
       speechSynthesis.cancel();
-      setIsSpeaking(false);
-      currentUtterance.current = null;
+      if (isMountedRef.current) {
+        setIsSpeaking(false);
+        currentUtterance.current = null;
+      }
     }
   }, [isSupported]);
 
   const updateSettings = useCallback((newSettings: Partial<SpeechSettings>) => {
     setSettings(prev => ({ ...prev, ...newSettings }));
   }, []);
+
+  // Auto-stop when app is backgrounded
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stop();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [stop]);
 
   return {
     speak,

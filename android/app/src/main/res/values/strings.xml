@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MySightWords</string>
+    <string name="title_activity_main">MySightWords</string>
+    <string name="package_name">com.mysightwords.app</string>
+    <string name="custom_url_scheme">com.mysightwords.app</string>
+</resources>
